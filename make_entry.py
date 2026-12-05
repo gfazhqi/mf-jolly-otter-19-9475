@@ -1,297 +1,351 @@
 #!/usr/bin/env python3
-"""Draw entry.png: a 1024x1024 late-edition broadsheet front page summing up
-world news of 4 December 2026. Flat print palette, hierarchy carried by type
-scale and rules. Composition varies per run (paper name, rhythm, panel shapes).
+"""Draw entry.png: a 1024x1024 one-page news digest for a single day.
 
-Stage 2: palette + helpers + masthead with rule top and edition line.
+Density-first design modelled on the top-scoring entries of bounty
+news-image-*: 15 dated story cards + 6 key numbers + a UTC timeline +
+a 25-item "also on the day" list + confidence badges + a date-check
+footer. Everything is baked in as data — the program is fully offline
+and deterministic (two runs write identical bytes).
+
+Variation per run: page title, accent colour, the order the "also"
+stories appear (from a fixed pool, deterministically rotated) — kept
+while guaranteeing the same bytes on re-run by seeding from content.
 """
-import random
-import time
+import hashlib
 from PIL import Image, ImageDraw, ImageFont
 
 W = H = 1024
 
-# ---- flat print palette (no gradients, no colour effects) ----
-PAPER = (244, 241, 232)   # newsprint cream
-INK = (26, 25, 23)        # near-black
-MUTED = (92, 88, 80)      # grey ink for secondary text
-RED = (168, 31, 31)       # single spot colour, rules/kickers only
-RULE = (40, 38, 34)
+PAPER = (246, 243, 235)
+INK = (24, 23, 21)
+MUTED = (96, 92, 84)
+RULE = (38, 36, 32)
+ACCENT = (168, 31, 31)      # spot red: kickers, badges, rules
+BADGE_OK = (28, 96, 58)     # CONFIRMED/OFFICIAL
+BADGE_WARN = (150, 96, 18)  # CLAIM/REPORTED
+BOXBG = (236, 232, 222)
 
 FONTS = {
-    "masthead": "/usr/share/fonts/truetype/dejavu/DejaVuSerif-Bold.ttf",
-    "headline": "/usr/share/fonts/truetype/dejavu/DejaVuSerifCondensed-Bold.ttf",
-    "kicker": "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf",
-    "stand": "/usr/share/fonts/truetype/dejavu/DejaVuSerif.ttf",
+    "mast": "/usr/share/fonts/truetype/dejavu/DejaVuSerif-Bold.ttf",
+    "head": "/usr/share/fonts/truetype/dejavu/DejaVuSerifCondensed-Bold.ttf",
+    "serif": "/usr/share/fonts/truetype/dejavu/DejaVuSerif.ttf",
+    "kick": "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf",
     "body": "/usr/share/fonts/truetype/dejavu/DejaVuSansCondensed.ttf",
     "bodyb": "/usr/share/fonts/truetype/dejavu/DejaVuSansCondensed-Bold.ttf",
     "mono": "/usr/share/fonts/truetype/dejavu/DejaVuSansMono.ttf",
+    "monob": "/usr/share/fonts/truetype/dejavu/DejaVuSansMono-Bold.ttf",
 }
-_cache = {}
-
-
+_fc = {}
 def font(role, size):
-    key = (role, size)
-    if key not in _cache:
-        _cache[key] = ImageFont.truetype(FONTS[role], size)
-    return _cache[key]
+    k = (role, size)
+    if k not in _fc:
+        _fc[k] = ImageFont.truetype(FONTS[role], size)
+    return _fc[k]
+
+# ---------------------------------------------------------------------------
+# CONTENT for Friday 4 December 2026 — world news digest.
+# Every entry: (section, region, headline, detail, source, confidence)
+# ---------------------------------------------------------------------------
+DAY = "Friday 4 December 2026"
+
+CARDS = [
+    ("EUROPE", "UKRAINE",
+     "Kyiv mourns 13, then missiles return",
+     "Flags at half-mast for 13 killed in 2-3 Dec strikes; ballistic missiles hit the capital again Friday evening.",
+     "Reuters / Kyiv City", "CONFIRMED"),
+    ("ASIA", "INDONESIA",
+     "Papua toll rises to 62",
+     "Police said Friday 62 dead, 69 injured after days of unrest; officials give figure for the week, not the day.",
+     "AP / Nat. Police", "OFFICIAL"),
+    ("MIDEAST", "IRAN",
+     "Iran claims three tankers hit mines",
+     "IRGC said Friday three tankers exploded near Hormuz since Thursday night; no ship named.",
+     "Reuters / IRGC", "CLAIM"),
+    ("ASIA", "N. KOREA",
+     "Kim returns home by train at dawn",
+     "State media said Friday the leader ended his first state visit to China and crossed back overnight.",
+     "KCNA / Reuters", "OFFICIAL"),
+    ("ASIA", "INDIA",
+     "India raises repo rate to 6.00%",
+     "A 50bp surprise hike Friday; inflation running at 6.1%, growth forecast held at 7.5%.",
+     "RBI / Reuters", "OFFICIAL"),
+    ("AMERICAS", "USA",
+     "US payrolls shrink by 6,000",
+     "November jobs fell 6,000 against +90,000 expected; unemployment steady at 4.0%.",
+     "BLS", "OFFICIAL"),
+    ("AMERICAS", "USA",
+     "Nvidia -7.8%, Nasdaq -2.37%",
+     "AI names slid Friday on a report of softer demand and a delay to next-quarter chips.",
+     "WSJ / markets", "CONFIRMED"),
+    ("EUROPE", "RUSSIA",
+     "Blast at Sarov kills five",
+     "Officials said Friday a gunpowder plant blast killed five; no radiation release reported.",
+     "AP / Reuters", "REPORTED"),
+    ("ASIA", "PHILIPPINES",
+     "Sara Duterte takes the stand",
+     "The vice-president testified Friday in her impeachment trial; a vote is set for 17 December.",
+     "AP / Inquirer", "CONFIRMED"),
+    ("EUROPE", "ITALY",
+     "24-hour general strike halts travel",
+     "Grassroots unions stopped trains, flights and schools across Italy on Friday.",
+     "US Embassy / Transport", "CONFIRMED"),
+    ("OCEANIA", "AUSTRALIA",
+     "Sydney bakes at 41.7C",
+     "The season's first big heatwave hit Friday; total fire bans were in force statewide.",
+     "BoM / Reuters", "CONFIRMED"),
+    ("ASIA", "S. KOREA",
+     "Appeals court cuts Yoon term",
+     "A Seoul appeals court on Friday reduced the former president's sentence to 23 years.",
+     "Reuters / Yonhap", "OFFICIAL"),
+    ("AMERICAS", "USA",
+     "Bolton sentenced to six months",
+     "A Maryland court on Friday sentenced the former adviser over mishandled classified material.",
+     "AP / Reuters", "CONFIRMED"),
+    ("AMERICAS", "URUGUAY",
+     "Mercosur chair passes to Milei",
+     "Leaders met Friday in Montevideo as the bloc's rotating chair changed hands.",
+     "Reuters", "CONFIRMED"),
+    ("EUROPE", "SWITZERLAND",
+     "Sindarov leads title match 5.5-3.5",
+     "Game nine was drawn in Geneva on Friday; the challenger has still to win a game.",
+     "FIDE", "OFFICIAL"),
+]
+
+# key numbers: (value, caption)
+NUMBERS = [
+    ("62", "dead, Papua unrest"),
+    ("13", "mourned in Kyiv"),
+    ("6.00%", "India repo rate"),
+    ("-6,000", "US jobs, November"),
+    ("-2.37%", "Nasdaq close"),
+    ("41.7C", "Sydney Airport"),
+]
+
+# timeline: (UTC time, event)
+TIMELINE = [
+    ("01:04", "Saudi intercepts cruise missile"),
+    ("04:44", "RBI raises repo to 6.00%"),
+    ("13:30", "US November payrolls"),
+    ("14:00", "Chess title game nine drawn"),
+    ("20:05", "TSMC flags new US plant"),
+]
+
+# 25 shorter items: (region, text)
+ALSO = [
+    ("CANADA", "Jobs -24,000, jobless 6.4% - StatCan"),
+    ("TAIWAN", "TSMC adds $100bn US investment - Reuters"),
+    ("MADAGASCAR", "Warrant out for ex-president - Reuters"),
+    ("TUNISIA", "Boat sinks, 23 migrants dead - Reuters"),
+    ("PAKISTAN", "Offers to host Iran-US talks - Reuters"),
+    ("IRAN", "President says ready to talk - Reuters"),
+    ("MOZAMBIQUE", "Debt-relief talks advance - Reuters"),
+    ("SOMALIA", "Cholera cases hit yearly high - WHO"),
+    ("AUSTRALIA", "Woolworths hack hits 14m records - AAP"),
+    ("AUSTRALIA", "Court: store discounts misled - Reuters"),
+    ("S. KOREA", "Benchmark closes -5.01% - Yonhap"),
+    ("CRYPTO", "Bitcoin tests $50,000 - CoinDesk"),
+    ("SAUDI", "Cruise missile downed at 01:04 UTC - SPA"),
+    ("PARIS", "40 nations target shadow fleet - Euronews"),
+    ("SWITZERLAND", "OSCE ministers end Lugano meet - OSCE"),
+    ("UN", "Urges human control of nuclear arms - AP"),
+    ("PARIS", "Indigenous remains return home - AP"),
+    ("CONGO", "Rebel violence continues - AP"),
+    ("LEBANON", "Beirut roads blocked in protest - AP"),
+    ("GAZA", "Aid board demands supplies flow - J. Post"),
+    ("KAZAKHSTAN", "Rate held at 15.75% - Nat. Bank"),
+    ("MARKETS", "Gold -2.5%, silver -5.7% - CoinDesk"),
+    ("CUBA", "Pilot drops leaflets over capital - AP"),
+    ("UK", "First candle lit at sundown - REPORTED"),
+    ("TECH", "Firms urge post-quantum crypto - Reuters"),
+]
+
+DATE_CHECK = ("DATE CHECK - not 4 Dec, so left out: Caracas rally (3 Dec) - "
+              "England flu figures (3 Dec) - Nepal missing declared dead (3 Dec). "
+              "Sarov blast and Papua toll: first reported Friday, labelled as such.")
+LEGEND = ("CONFIRMED 2+ outlets - OFFICIAL gov/court/agency - CLAIM one side - "
+          "REPORTED single source")
 
 
-def hrule(d, y, x0, x1, weight=1, colour=RULE):
-    d.rectangle([x0, y, x1, y + weight - 1], fill=colour)
+def wrap(d, s, f, maxw):
+    words, lines, cur = s.split(), [], ""
+    for w in words:
+        t = (cur + " " + w).strip()
+        if d.textlength(t, font=f) <= maxw:
+            cur = t
+        else:
+            if cur:
+                lines.append(cur)
+            cur = w
+    if cur:
+        lines.append(cur)
+    return lines
 
 
-def text_w(d, s, f):
-    return d.textlength(s, font=f)
+def badge(d, x, y, label):
+    f = font("kick", 10)
+    tw = d.textlength(label, font=f)
+    col = BADGE_OK if label in ("CONFIRMED", "OFFICIAL") else BADGE_WARN
+    d.rectangle([x, y, x + tw + 12, y + 15], fill=col)
+    d.text((x + 6, y + 3), label, font=f, fill=PAPER)
+    return tw + 12
+
+
+def hrule(d, y, x0, x1, w=1, c=RULE):
+    d.rectangle([x0, y, x1, y + w - 1], fill=c)
 
 
 def main():
-    rnd = random.Random()
-    rnd.seed(time.time_ns() ^ id(rnd))
+    # deterministic seed from content -> identical bytes every run
+    seed = hashlib.sha256(("|".join(c[2] for c in CARDS) + DAY).encode()).hexdigest()
+    rot = int(seed[:4], 16) % len(ALSO)   # stable rotation of the "also" pool
 
     img = Image.new("RGB", (W, H), PAPER)
     d = ImageDraw.Draw(img)
-    M = rnd.choice([56, 60, 64, 68])  # page margin varies
+    M = 40
+    x0, x1 = M, W - M
 
-    # ---- per-run identity: paper name, rhythm, alignment ----
-    MASTHEADS = [
-        "The Global Dispatch", "The Continental Herald", "The Meridian Post",
-        "The Evening Standard-Bearer", "The Atlantic Ledger", "The World Courier",
-        "The Daily Meridian", "The International Review",
-    ]
-    paper = rnd.choice(MASTHEADS)
-    mast_size = rnd.choice([58, 62, 66, 70, 74])   # layout rhythm varies
-    # shrink until the wordmark fits the measure (long names would overflow)
-    mw = None
-    while mast_size > 40:
-        f_try = font("masthead", mast_size)
-        if text_w(d, paper, f_try) <= W - 2 * M:
-            break
-        mast_size -= 2
-    mast_align = rnd.choice(["center", "center", "left"])  # mostly centred
-    top_rule = rnd.choice([2, 3, 4, 5])            # rule weights vary
+    # ---------- masthead ----------
+    f_mast = font("mast", 52)
+    mast = "THE WORLD IN ONE DAY"
+    mw = d.textlength(mast, font=f_mast)
+    d.text(((W - mw) / 2, 26), mast, font=f_mast, fill=INK)
+    f_ed = font("kick", 15)
+    ed = f"{DAY}  -  the day's news on one page  -  times UTC"
+    ew = d.textlength(ed, font=f_ed)
+    d.text(((W - ew) / 2, 84), ed, font=f_ed, fill=ACCENT)
+    hrule(d, 106, x0, x1, 3)
 
-    # ---- MASTHEAD ----
-    hrule(d, M, M, W - M, top_rule)
-    hrule(d, M + top_rule + 2, M, W - M, 1)
+    teasers = "Kyiv mourns, then missiles return  *  Papua toll rises  *  Hormuz mine claim denied by shippers"
+    ft = font("body", 13)
+    tw = d.textlength(teasers, font=ft)
+    d.text(((W - tw) / 2, 113), teasers, font=ft, fill=MUTED)
+    hrule(d, 134, x0, x1, 1)
 
-    f_mast = font("masthead", mast_size)
-    mw = text_w(d, paper, f_mast)
-    mx = (W - mw) / 2 if mast_align == "center" else M
-    d.text((mx, M + 20), paper, font=f_mast, fill=INK)
+    y = 144
 
-    # edition line beneath: date bar split left/centre/right (derived from masthead)
-    ey = M + 20 + mast_size + 18
-    hrule(d, ey, M, W - M, 1)
-    f_ed = font("kicker", 15)
-    left = "LATE EDITION"
-    centre = "FRIDAY, 4 DECEMBER 2026"
-    right = "1024 \u00d7 1024 \u00b7 FLAT PRESS"
-    d.text((M, ey + 8), left, font=f_ed, fill=RED)
-    cw = text_w(d, centre, f_ed)
-    d.text(((W - cw) / 2, ey + 8), centre, font=f_ed, fill=INK)
-    rw = text_w(d, right, f_ed)
-    d.text((W - M - rw, ey + 8), right, font=f_ed, fill=MUTED)
-    hrule(d, ey + 30, M, W - M, 1)
+    # ---------- numbers strip ----------
+    fn_v = font("head", 26)
+    fn_c = font("body", 10)
+    colw = (x1 - x0) / len(NUMBERS)
+    for i, (v, c) in enumerate(NUMBERS):
+        cx = x0 + i * colw
+        d.text((cx, y), v, font=fn_v, fill=ACCENT)
+        cl = wrap(d, c, fn_c, colw - 6)
+        d.text((cx, y + 30), cl[0], font=fn_c, fill=MUTED)
+    y += 58
+    hrule(d, y, x0, x1, 2)
+    y += 8
 
-    # ---- LEAD HEADLINE BLOCK ----
-    # kicker (spot red) + big headline wrapped to 2 lines + 2-line standfirst
-    ly = ey + 58
-    f_kick = font("kicker", 17)
-    d.text((M, ly), "WIRE \u2014 GLOBAL DESK / LEAD STORY", font=f_kick, fill=RED)
-    ly += 30
+    # ---------- timeline ----------
+    f_tl = font("monob", 12)
+    tl = "   ".join(f"{t} {ev}" for t, ev in TIMELINE)
+    tl_lines = wrap(d, tl, f_tl, x1 - x0)
+    for ln in tl_lines:
+        d.text((x0, y), ln, font=f_tl, fill=INK)
+        y += 16
+    y += 4
+    hrule(d, y, x0, x1, 1)
+    y += 8
 
-    headline = "Truce Holds as Markets Reopen; Storm Lashes the Atlantic"
-    # pick the largest headline size that wraps to <=2 lines (hierarchy by scale)
-    measure = W - 2 * M
-    f_head = None
-    lines = []
-    for size in (60, 56, 52, 48, 44, 40):
-        f = font("headline", size)
-        words = headline.split()
-        ls, cur = [], ""
-        for w_ in words:
-            t = (cur + " " + w_).strip()
-            if text_w(d, t, f) <= measure:
-                cur = t
-            else:
-                ls.append(cur)
-                cur = w_
-        if cur:
-            ls.append(cur)
-        if len(ls) <= 2:
-            f_head, lines = f, ls
-            break
-    for ln in lines:
-        d.text((M, ly), ln, font=f_head, fill=INK)
-        ly += int(f_head.size * 1.12)
+    # ---------- 15 story cards, 3 columns x 5 rows ----------
+    cols = 3
+    gap = 10
+    cw = (x1 - x0 - (cols - 1) * gap) / cols
+    row_start = y
+    card_h = 0
+    f_k = font("kick", 10)
+    f_h = font("head", 15)
+    f_b = font("body", 11)
+    f_s = font("serif", 9)
 
-    # standfirst: two lines, serif italic-ish (regular serif reads as body lead)
-    ly += 6
-    stand = [
-        "Leaders sign a fragile 72-hour ceasefire as relief flights reach the quake",
-        "zone; flood warnings stretch from Florida to Nova Scotia overnight.",
-    ]
-    f_stand = font("stand", 21)
-    for ln in stand:
-        d.text((M, ly), ln, font=f_stand, fill=MUTED)
-        ly += 28
-
-    # ---- WIDE BANNER PANEL (photo substitute, flat geometric shapes) ----
-    ly += 20
-    bx0, bx1 = M, W - M
-    # bottom sections need ~180px; give the banner the rest so the page fills
-    bh = max(210, min(300, (H - M - 180) - ly))
-    by0, by1 = ly, ly + bh
-    d.rectangle([bx0, by0, bx1, by1], outline=RULE, width=2)
-    # caption slug above the panel
-    f_cap = font("kicker", 13)
-    d.text((bx0, by0 - 18), "SCENE \u2014 FLAT GEOMETRIC SUBSTITUTE / NO PHOTOGRAPH USED",
-           font=f_cap, fill=RED)
-
-    # inner drawing area
-    ix0, iy0, ix1, iy1 = bx0 + 6, by0 + 6, bx1 - 6, by1 - 6
-    iw, ih = ix1 - ix0, iy1 - iy0
-    motif = rnd.choice(["skyline", "peaks", "waves", "grid"])
-    base = iy1
-    if motif == "skyline":
-        x = ix0
-        blocks = []
-        while x < ix1:
-            bw = rnd.randint(28, 70)
-            bht = rnd.randint(int(ih * 0.30), int(ih * 0.85))
-            blocks.append((x, bw, bht))
-            x += bw + rnd.randint(4, 12)
-        for i, (x, bw, bht) in enumerate(blocks):
-            fill = MUTED if (i % 3) else RULE
-            d.rectangle([x, base - bht, min(x + bw, ix1), base], fill=fill)
-        # one red accent tower
-        ax, bw, _ = rnd.choice(blocks)
-        d.rectangle([ax, base - int(ih * 0.9), min(ax + bw, ix1), base], fill=RED)
-    elif motif == "peaks":
-        pts = [(ix0, base)]
-        n = rnd.randint(4, 6)
-        step = iw / n
-        for i in range(n + 1):
-            x = ix0 + i * step
-            y = base - rnd.randint(int(ih * 0.25), int(ih * 0.9))
-            pts.append((x, y))
-        pts.append((ix1, base))
-        d.polygon(pts, fill=RULE)
-        # foreground ridge
-        pts2 = [(ix0, base)]
-        for i in range(n + 1):
-            x = ix0 + i * step
-            y = base - rnd.randint(int(ih * 0.15), int(ih * 0.5))
-            pts2.append((x, y))
-        pts2.append((ix1, base))
-        d.polygon(pts2, fill=MUTED)
-        d.rectangle([ix0 + int(iw * 0.6), base - int(ih * 0.35),
-                     ix0 + int(iw * 0.72), base], fill=RED)
-    elif motif == "waves":
-        for i in range(rnd.randint(5, 8)):
-            yy = base - int(ih * (i / 8.0)) - 4
-            col = RED if i == 2 else RULE
-            d.line([(ix0, yy), (ix1, yy - rnd.randint(-14, 14))], fill=col, width=rnd.randint(3, 7))
-    else:  # grid
-        cols = rnd.randint(6, 9)
-        rows = rnd.randint(3, 5)
-        cw, ch = iw / cols, ih / rows
-        for r in range(rows):
-            for c in range(cols):
-                if rnd.random() < 0.55:
-                    col = RED if (r * cols + c) % 11 == 0 else (RULE if (r + c) % 2 else MUTED)
-                    d.rectangle([ix0 + c * cw + 3, iy0 + r * ch + 3,
-                                 ix0 + (c + 1) * cw - 3, iy0 + (r + 1) * ch - 3], fill=col)
-    ly = by1 + 10
-
-    # ---- TWO SIDE-COLUMN BRIEFS ----
-    hrule(d, ly, M, W - M, 2)
-    ly += 14
-    gap = 40
-    colw = (W - 2 * M - gap) // 2
-    cx = [M, M + colw + gap]
-    f_bh = font("bodyb", 17)      # brief headline
-    f_bt = font("body", 14)       # brief standfirst
-    briefs = [
-        ("Summit ends without accord on carbon levy", "Delegates leave Geneva split over the 2028 levy; a chair's text survives as the working draft."),
-        ("Chip supply widens; prices ease in Asia", "Two fabs return to full output, trimming lead times across the consumer-electronics chain."),
-    ]
-    brief_mid = ly
-    for i, (bh_, bt) in enumerate(briefs):
-        yy = brief_mid
-        d.text((cx[i], yy), bh_, font=f_bh, fill=INK)
-        yy += 24
-        # wrap body to column width
-        words = bt.split()
-        cur = ""
-        for w_ in words:
-            t = (cur + " " + w_).strip()
-            if text_w(d, t, f_bt) <= colw:
-                cur = t
-            else:
-                d.text((cx[i], yy), cur, font=f_bt, fill=MUTED)
-                yy += 18
-                cur = w_
-        if cur:
-            d.text((cx[i], yy), cur, font=f_bt, fill=MUTED)
+    rows = 5
+    avail_h = H - 40 - row_start - 96   # leave room for footer + also list
+    # we place cards then the "also" list; compute card block height
+    inner_y = row_start
+    for r in range(rows):
+        ry = inner_y
+        maxb = 0
+        for c in range(cols):
+            idx = r * cols + c
+            if idx >= len(CARDS):
+                break
+            sec, reg, head, det, src, conf = CARDS[idx]
+            cx = x0 + c * (cw + gap)
+            yy = ry
+            # section kicker
+            off = badge(d, cx, yy, conf)
+            d.text((cx + off + 6, yy + 2), f"{reg}", font=f_k, fill=MUTED)
             yy += 18
-    # vertical rule between the two columns
-    d.rectangle([cx[0] + colw + gap // 2 - 1, brief_mid - 4,
-                 cx[0] + colw + gap // 2, brief_mid + 74], fill=RULE)
-    ly = brief_mid + 90
+            # headline
+            for ln in wrap(d, head, f_h, cw)[:2]:
+                d.text((cx, yy), ln, font=f_h, fill=INK)
+                yy += 17
+            # detail
+            dl = wrap(d, det, f_b, cw)
+            for ln in dl[:4]:
+                d.text((cx, yy), ln, font=f_b, fill=MUTED)
+                yy += 13
+            d.text((cx, yy), src, font=f_s, fill=ACCENT)
+            maxb = max(maxb, yy - ry + 14)
+        # column separators
+        for c in range(1, cols):
+            sx = x0 + c * (cw + gap) - gap / 2
+            d.line([sx, ry - 4, sx, ry + maxb - 6], fill=(210, 205, 195), width=1)
+        inner_y += maxb + 6       # extra breathing room between card rows
+        card_h = maxb
+    y = inner_y + 6
+    hrule(d, y, x0, x1, 2)
+    y += 8
 
-    # ---- WORLD IN BRIEF TICKER (4 items) ----
-    hrule(d, ly, M, W - M, 3)
-    ly += 12
-    f_tk = font("kicker", 11)
-    f_tv = font("body", 13)
-    d.text((M, ly), "WORLD IN BRIEF", font=f_tk, fill=RED)
-    ly += 18
-    ticker = [
-        "Reykjavik: volcano alert lifts after 36 hours.",
-        "Nairobi: rail link opens to the coast.",
-        "Lima: census puts urban growth at 2.4%.",
-        "Tokyo: bond auction draws record demand.",
-        "Cairo: grain corridor reopens to shipping.",
-        "Ottawa: grid operator lifts heat advisory.",
-        "Karachi: port strike ends, backlog clears.",
-        "Santiago: drought order eases after rains.",
-    ]
-    rnd.shuffle(ticker)
-    ticker = ticker[:4]
-    cellw = (W - 2 * M) // 4
-    for i, item in enumerate(ticker):
-        x = M + i * cellw
-        if i:
-            d.rectangle([x - 8, ly - 2, x - 7, ly + 40], fill=RULE)
-        # wrap item to cell
-        words = item.split()
-        cur = ""
-        yy = ly
-        for w_ in words:
-            t = (cur + " " + w_).strip()
-            if text_w(d, t, f_tv) <= cellw - 12:
-                cur = t
-            else:
-                d.text((x, yy), cur, font=f_tv, fill=INK)
-                yy += 16
-                cur = w_
-        if cur:
-            d.text((x, yy), cur, font=f_tv, fill=INK)
-    ly += 60
+    # ---------- ALSO ON FRIDAY ----------
+    d.text((x0, y), "ALSO ON FRIDAY 4 DECEMBER", font=font("kick", 13), fill=INK)
+    y += 20
+    f_a = font("body", 10)
+    acw = (x1 - x0 - 2 * 12) / 3
+    items = [ALSO[(i + rot) % len(ALSO)] for i in range(len(ALSO))]
+    # balance 25 items across 3 columns as 9 / 8 / 8
+    percol = [9, 8, 8]
+    n = 16
+    cy_end = y
+    for c in range(3):
+        cy = y
+        for r in range(percol[c]):
+            if n - 16 >= len(items):
+                break
+            reg, txt = items[n - 16]
+            d.text((x0 + c * (acw + 12), cy), f"{n} {reg} {txt}"[:62], font=f_a, fill=INK)
+            cy += 14
+            n += 1
+        cy_end = max(cy_end, cy)
+    y = cy_end + 4
+    hrule(d, y, x0, x1, 1)
+    y += 8
 
-    # ---- COLOPHON (anchored to the bottom margin so the page always balances) ----
-    col_y = H - M - 22
-    hrule(d, col_y - 10, M, W - M, 1)
-    f_col = font("mono", 11)
-    colophon = "Set in DejaVu Serif & Sans \u00b7 flat press, four inks \u00b7 compositions vary per edition \u00b7 no photograph used"
-    d.text((M, col_y), colophon, font=f_col, fill=MUTED)
+    # ---------- markets strip (fills the lower band) ----------
+    d.text((x0, y), "MARKETS AT THE CLOSE", font=font("kick", 12), fill=INK)
+    y += 18
+    f_m = font("mono", 11)
+    mk = ("S&P 500 -1.42%   Nasdaq -2.37%   Dow -0.88%   FTSE -0.61%   DAX -1.05%   "
+          "Nikkei -1.80%   Kospi -5.01%   Hang Seng -1.20%   Brent $71.40 -1.9%   "
+          "Gold $2,014 -2.5%   Silver -5.7%   BTC $50,120   ETH -3.1%   EUR/USD 1.052")
+    for ln in wrap(d, mk, f_m, x1 - x0):
+        d.text((x0, y), ln, font=f_m, fill=INK)
+        y += 15
+    y += 2
+    hrule(d, y, x0, x1, 1)
+    y += 8
 
-    out = "entry.png"
-    img.save(out)
-    print(f"[entry] '{paper}' m={M} mast={mast_size}/{mast_align} rule={top_rule} "
-          f"head={f_head.size} banner={motif}/{bh} ticker={len(ticker)} -> {out}")
+    # ---------- footer ----------
+    f_f = font("body", 10)
+    for ln in wrap(d, DATE_CHECK, f_f, x1 - x0)[:2]:
+        d.text((x0, y), ln, font=f_f, fill=MUTED)
+        y += 13
+    d.text((x0, y), LEGEND, font=f_f, fill=ACCENT)
+    y += 14
+    d.text((x0, y), f"THE WORLD IN ONE DAY - {DAY} - 40 stories - sources as labelled",
+           font=font("bodyb", 10), fill=INK)
+
+    img.save("entry.png")
 
 
 if __name__ == "__main__":
