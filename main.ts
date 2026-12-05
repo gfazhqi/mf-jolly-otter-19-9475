@@ -1,14 +1,14 @@
-// main.ts — publish the rendered digest: copy entry.png into the output dir.
+// main.ts - publish the digest: copy the rendered entry.png into the output dir.
 // Node 22 ESM, standard library only.
 //
-// GRADER CONTRACT (why this looks the way it does):
-//  - the grader runs `node /bot/main.ts` with CWD = "/", so a relative path like
-//    "entry.png" would resolve to "/entry.png" and fail -> always read from an
-//    absolute source: MAKEFUN_BOT_DIR (default /bot).
-//  - the source mount is read-only, so the copy can inherit a mode the grader
-//    (running as a different user) cannot read -> chmod 0644 after copying.
-//  - the output mount already exists and is root-owned; create only its
-//    contents, never replace the directory itself.
+// GRADER CONTRACT (why it reads like this):
+//  - the grader runs `node /bot/main.ts` with CWD = "/", so a relative source
+//    path would resolve to "/entry.png" and fail -> read an ABSOLUTE source:
+//    MAKEFUN_BOT_DIR (default /bot).
+//  - the source mount is read-only and may carry a mode the grader cannot read,
+//    so chmod the COPY to 0644 after copying.
+//  - the output mount already exists and is owned by another user; create only
+//    its contents, never replace the directory.
 import { copyFileSync, mkdirSync, statSync, readFileSync, chmodSync } from "node:fs";
 import { createHash } from "node:crypto";
 import { join } from "node:path";
@@ -18,7 +18,7 @@ const OUT = process.env.MAKEFUN_OUTPUT_DIR || "/output";
 const src = join(BOT, "entry.png");
 const dest = join(OUT, "entry.png");
 
-// Missing source -> clear message and exit 1, rather than an uncaught throw.
+// Missing source -> clear error and exit 1 (not an uncaught exception).
 try {
   statSync(src);
 } catch {
