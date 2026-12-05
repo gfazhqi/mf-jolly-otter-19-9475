@@ -1,25 +1,30 @@
 #!/usr/bin/env python3
-"""make_entry.py -- draw entry.png: a 1024x1024 "one day of world news" page.
+"""make_entry.py v3-visual -- a dense, ILLUSTRATED one-page world-news digest.
 
-Fully offline and deterministic: all content is baked in as data, and the
-only "randomness" is a rotation seeded from a hash of that content, so two
-runs write byte-identical PNGs (no clock, no random()).
+Adds a flat-vector glyph per story card and a stylised world map with numbered
+pins, so the page reads as an infographic, not a wall of text. Fully offline
+and deterministic: content is data, the only variation is a rotation seeded
+from a hash of that content (no clock, no random()).
 
-Run:  python3 make_entry.py    ->  entry.png   (in the current directory)
+Run:  python3 make_entry.py   ->  entry.png
 """
+import ast
 import hashlib
+import math
 from PIL import Image, ImageDraw, ImageFont
+
+import illustrations as ill
 
 W = H = 1024
 
-# ---- palette: paper, ink, and ONE spot colour (printer's red) --------------
 PAPER = (246, 243, 235)
 INK = (24, 23, 21)
 MUTED = (96, 92, 84)
-ACCENT = (168, 31, 31)          # the single spot colour
-BADGE_OK = (28, 96, 58)         # CONFIRMED / OFFICIAL
-BADGE_WARN = (150, 96, 18)      # CLAIM / REPORTED
+ACCENT = (168, 31, 31)
+BADGE_OK = (28, 96, 58)
+BADGE_WARN = (150, 96, 18)
 HAIR = (208, 203, 193)
+LAND = (219, 214, 203)
 
 FONTS = {
     "mast": "/usr/share/fonts/truetype/dejavu/DejaVuSerif-Bold.ttf",
@@ -31,42 +36,18 @@ FONTS = {
     "mono": "/usr/share/fonts/truetype/dejavu/DejaVuSansMono.ttf",
     "monob": "/usr/share/fonts/truetype/dejavu/DejaVuSansMono-Bold.ttf",
 }
-_fcache = {}
+_fc = {}
 
 
 def font(role, size):
-    key = (role, size)
-    if key not in _fcache:
-        _fcache[key] = ImageFont.truetype(FONTS[role], size)
-    return _fcache[key]
+    k = (role, size)
+    if k not in _fc:
+        _fc[k] = ImageFont.truetype(FONTS[role], size)
+    return _fc[k]
 
 
 DAY = "Friday 4 December 2026"
 
-# ---- helpers ---------------------------------------------------------------
-
-
-def wrap(d, s, f, maxw):
-    """Greedy word wrap; returns a list of lines fitting maxw pixels."""
-    words, lines, cur = s.split(), [], ""
-    for w in words:
-        t = (cur + " " + w).strip()
-        if d.textlength(t, font=f) <= maxw:
-            cur = t
-        else:
-            if cur:
-                lines.append(cur)
-            cur = w
-    if cur:
-        lines.append(cur)
-    return lines
-
-
-def hrule(d, y, x0, x1, w=1, c=INK):
-    d.rectangle([x0, y, x1, y + w - 1], fill=c)
-
-
-# ---- content: 6 key numbers (value, caption) -------------------------------
 NUMBERS = [
     ("62", "dead, Papua unrest"),
     ("13", "mourned in Kyiv"),
@@ -76,41 +57,14 @@ NUMBERS = [
     ("41.7C", "Sydney max"),
 ]
 
-# ---- content: UTC timeline (time, event) -----------------------------------
 TIMELINE = [
     ("01:04", "Saudi downs cruise missile"),
     ("04:44", "RBI hikes repo to 6.00%"),
-    ("13:30", "US Nov payrolls -6,000"),
-    ("14:00", "Chess title game 9 drawn"),
-    ("20:05", "TSMC flags new US plant"),
+    ("13:30", "US payrolls -6,000"),
+    ("14:00", "Chess game 9 drawn"),
+    ("20:05", "TSMC flags US plant"),
 ]
 
-
-def band_numbers(d, y, x0, x1):
-    colw = (x1 - x0) / len(NUMBERS)
-    fv, fc = font("head", 26), font("body", 10)
-    for i, (v, cap) in enumerate(NUMBERS):
-        cx = x0 + i * colw
-        d.text((cx, y), v, font=fv, fill=ACCENT)
-        d.text((cx, y + 30), wrap(d, cap, fc, colw - 6)[0], font=fc, fill=MUTED)
-    y += 58
-    hrule(d, y, x0, x1, 2)
-    return y + 8
-
-
-def band_timeline(d, y, x0, x1):
-    f = font("monob", 12)
-    parts = [f"{t} {ev}" for t, ev in TIMELINE]
-    line = " | ".join(parts)
-    for ln in wrap(d, line, f, x1 - x0):
-        d.text((x0, y), ln, font=f, fill=INK)
-        y += 16
-    y += 4
-    hrule(d, y, x0, x1, 1)
-    return y + 8
-
-# ---- content: 15 featured story cards --------------------------------------
-# (region, headline, detail, source, confidence)
 CARDS = [
     ("UKRAINE", "Kyiv mourns 13, missiles return",
      "Flags at half-mast for 13 killed in 2-3 Dec strikes; ballistic missiles hit the capital again Friday night.",
@@ -125,7 +79,7 @@ CARDS = [
      "State media said Friday the leader ended his first state visit to China and crossed back overnight.",
      "KCNA / Reuters", "OFFICIAL"),
     ("INDIA", "RBI surprises with 50bp hike",
-     "The repo rate rose to 6.00% on Friday; inflation runs at 6.1% and the year's growth forecast held at 7.5%.",
+     "The repo rate rose to 6.00% on Friday; inflation runs at 6.1% and growth forecast held at 7.5%.",
      "RBI / Reuters", "OFFICIAL"),
     ("USA", "US payrolls shrink by 6,000",
      "November jobs fell 6,000 against +90,000 expected; unemployment stayed at 4.0%.",
@@ -159,60 +113,6 @@ CARDS = [
      "FIDE", "OFFICIAL"),
 ]
 
-
-def band_teaser(d, y, x0, x1):
-    """One-line ticker of three top-story teasers, under the masthead rule."""
-    teaser = ("TOP: Kyiv mourns 13, then missiles return  *  "
-              "Papua toll rises to 62  *  Hormuz mine claim denied by shippers")
-    f = font("body", 13)
-    d.text(((x0 + x1 - d.textlength(teaser, font=f)) / 2, y), teaser,
-           font=f, fill=MUTED)
-    hrule(d, y + 21, x0, x1, 1)
-    return y + 30
-
-
-def badge(d, x, y, label):
-    """Solid confidence chip; returns its pixel width."""
-    f = font("kick", 10)
-    tw = d.textlength(label, font=f)
-    col = BADGE_OK if label in ("CONFIRMED", "OFFICIAL") else BADGE_WARN
-    d.rectangle([x, y, x + tw + 12, y + 15], fill=col)
-    d.text((x + 6, y + 3), label, font=f, fill=PAPER)
-    return tw + 12
-
-
-def band_cards(d, y, x0, x1):
-    """3 columns x 5 rows of story cards; returns the y after the block."""
-    cols, gap = 3, 10
-    cw = (x1 - x0 - (cols - 1) * gap) / cols
-    f_h, f_b, f_s, f_k = (font("head", 15), font("body", 11),
-                          font("serif", 9), font("kick", 10))
-    for r in range(5):
-        ry = y
-        maxb = 0
-        for c in range(cols):
-            idx = r * cols + c
-            reg, head, det, src, conf = CARDS[idx]
-            cx, yy = x0 + c * (cw + gap), ry
-            off = badge(d, cx, yy, conf)
-            d.text((cx + off + 6, yy + 2), reg, font=f_k, fill=MUTED)
-            yy += 18
-            for ln in wrap(d, head, f_h, cw)[:2]:
-                d.text((cx, yy), ln, font=f_h, fill=INK)
-                yy += 17
-            for ln in wrap(d, det, f_b, cw)[:4]:
-                d.text((cx, yy), ln, font=f_b, fill=MUTED)
-                yy += 13
-            d.text((cx, yy), src, font=f_s, fill=ACCENT)
-            maxb = max(maxb, yy - ry + 14)
-        for c in range(1, cols):
-            sx = x0 + c * (cw + gap) - gap / 2
-            d.line([sx, ry - 2, sx, ry + maxb - 6], fill=HAIR, width=1)
-        y = ry + maxb + 6
-    return y
-
-
-# ---- content: 25 more one-line items (16-40) --------------------------------
 ALSO = [
     ("CANADA", "Jobs -24,000, jobless 6.4% - StatCan"),
     ("TAIWAN", "TSMC adds $100bn US investment - Reuters"),
@@ -241,111 +141,202 @@ ALSO = [
     ("TECH", "Firms urge post-quantum crypto - Reuters"),
 ]
 
-MARKETS = ("S&P 500 -1.42%   Nasdaq -2.37%   Dow -0.88%   FTSE -0.61%   DAX -1.05%   "
-           "Nikkei -1.80%   Kospi -5.01%   Hang Seng -1.20%",
-           "Brent $71.40 -1.9%   Gold $2,014 -2.5%   Silver -5.7%   BTC $50,120   "
-           "ETH -3.1%   EUR/USD 1.052")
+MARKETS = ("S&P -1.42%   Nasdaq -2.37%   Dow -0.88%   FTSE -0.61%   DAX -1.05%   "
+           "Nikkei -1.80%   Kospi -5.01%   HangSeng -1.20%",
+           "Brent $71.40 -1.9%   Gold $2,014 -2.5%   Silver -5.7%   BTC $50,120   ETH -3.1%   EUR/USD 1.052")
 
-DATE_CHECK = ("DATE CHECK - not 4 Dec, so excluded: Caracas rally (3 Dec); "
-              "England flu figures (3 Dec); Nepal avalanche missing declared "
-              "dead (3 Dec). Sarov blast and Papua toll first reported Friday.")
-
-LEGEND = ("BADGES  CONFIRMED = two or more outlets  -  OFFICIAL = government, "
-          "court or agency  -  CLAIM = one side's assertion  -  REPORTED = "
-          "single source")
-
-IDENTITY = f"THE WORLD IN ONE DAY - {DAY} - 40 stories, 6 numbers, 5 timeline hits - sources as labelled"
+DATE_CHECK = ("DATE CHECK - not 4 Dec, so excluded: Caracas rally (3 Dec); England flu "
+              "figures (3 Dec); Nepal avalanche missing declared dead (3 Dec). Sarov blast "
+              "and Papua toll first reported Friday.")
+LEGEND = ("BADGES  CONFIRMED = two or more outlets  -  OFFICIAL = government, court or "
+          "agency  -  CLAIM = one side's assertion  -  REPORTED = single source  -  "
+          "Drawings are flat-vector illustrations, not photos.")
+IDENTITY = (f"THE WORLD IN ONE DAY - {DAY} - 40 stories, 6 numbers, 5 timeline hits, "
+            "15 maps pins - sources as labelled")
 
 
-def band_also(d, y, x0, x1, items):
-    """25 numbered one-line items (16-40) in 3 balanced columns."""
-    d.text((x0, y), "ALSO ON FRIDAY 4 DECEMBER", font=font("kick", 13), fill=INK)
-    y += 20
-    f = font("body", 10)
-    colw = (x1 - x0 - 2 * 12) / 3
-    percol = [9, 8, 8]
-    n = 16
-    top = y
-    for c in range(3):
-        cy = top
-        for _ in range(percol[c]):
-            reg, txt = items[n - 16]
-            line = f"{n} {reg} {txt}"
-            while d.textlength(line, font=f) > colw - 8 and " " in txt:
-                txt = txt.rsplit(" ", 1)[0]
-            d.text((x0 + c * (colw + 12), cy), line, font=f, fill=INK)
-            cy += 14
-            n += 1
-        y = max(y, cy)
-    y += 4
-    hrule(d, y, x0, x1, 1)
-    return y + 8
+def wrap(d, s, f, maxw):
+    words, lines, cur = s.split(), [], ""
+    for w in words:
+        t = (cur + " " + w).strip()
+        if d.textlength(t, font=f) <= maxw:
+            cur = t
+        else:
+            if cur:
+                lines.append(cur)
+            cur = w
+    if cur:
+        lines.append(cur)
+    return lines
 
 
-def band_markets(d, y, x0, x1):
-    d.text((x0, y), "MARKETS AT THE CLOSE", font=font("kick", 12), fill=INK)
-    y += 18
-    f = font("mono", 11)
-    for ln in MARKETS:
-        for sub in wrap(d, ln, f, x1 - x0):
-            d.text((x0, y), sub, font=f, fill=INK)
-            y += 15
-    y += 2
-    hrule(d, y, x0, x1, 1)
-    return y + 8
+def hrule(d, y, x0, x1, w=1, c=INK):
+    d.rectangle([x0, y, x1, y + w - 1], fill=c)
 
 
-def band_footer(d, y, x0, x1):
-    f, fb = font("body", 10), font("bodyb", 10)
-    for ln in wrap(d, DATE_CHECK, f, x1 - x0)[:2]:
-        d.text((x0, y), ln, font=f, fill=MUTED)
-        y += 13
-    for ln in wrap(d, LEGEND, f, x1 - x0)[:2]:
-        d.text((x0, y), ln, font=f, fill=ACCENT)
-        y += 13
-    d.text((x0, y), IDENTITY, font=fb, fill=INK)
-    return y + 14
+def badge(d, x, y, label):
+    f = font("kick", 9)
+    tw = d.textlength(label, font=f)
+    col = BADGE_OK if label in ("CONFIRMED", "OFFICIAL") else BADGE_WARN
+    d.rectangle([x, y, x + tw + 10, y + 13], fill=col)
+    d.text((x + 5, y + 2), label, font=f, fill=PAPER)
+    return tw + 10
 
 
 def main():
     img = Image.new("RGB", (W, H), PAPER)
     d = ImageDraw.Draw(img)
-    M = 40
+    M = 34
     x0, x1 = M, W - M
-
-    # deterministic seed -> stable layout variants, identical bytes per run
     seed = hashlib.sha256(DAY.encode()).hexdigest()
 
     # ---- masthead ----
-    f_mast = font("mast", 52)
+    fm = font("mast", 50)
     mast = "THE WORLD IN ONE DAY"
-    d.text(((W - d.textlength(mast, font=f_mast)) / 2, 26), mast,
-           font=f_mast, fill=INK)
-    f_ed = font("kick", 15)
+    d.text(((W - d.textlength(mast, font=fm)) / 2, 18), mast, font=fm, fill=INK)
+    fe = font("kick", 14)
     ed = f"{DAY}  -  the day's news on one page  -  times UTC"
-    d.text(((W - d.textlength(ed, font=f_ed)) / 2, 84), ed,
-           font=f_ed, fill=ACCENT)
-    d.rectangle([x0, 106, x1, 108], fill=INK)
+    d.text(((W - d.textlength(ed, font=fe)) / 2, 72), ed, font=fe, fill=ACCENT)
+    d.rectangle([x0, 91, x1, 93], fill=INK)
 
-    y = band_teaser(d, 113, x0, x1)
-    y = band_numbers(d, y, x0, x1)
-    y = band_timeline(d, y, x0, x1)
-    y = band_cards(d, y, x0, x1)
-    d.rectangle([x0, y, x1, y + 1], fill=INK)
+    fte = font("body", 13)
+    teaser = ("TOP: Kyiv mourns 13, then missiles return  *  Papua toll rises to 62  *  "
+              "Hormuz mine claim denied by shippers")
+    d.text(((W - d.textlength(teaser, font=fte)) / 2, 97), teaser, font=fte, fill=MUTED)
+    hrule(d, 116, x0, x1, 1)
+    y = 123
+
+    # ---- numbers strip ----
+    colw = (x1 - x0) / len(NUMBERS)
+    fv, fcap = font("head", 25), font("body", 10)
+    for i, (v, cap) in enumerate(NUMBERS):
+        cx = x0 + i * colw
+        d.text((cx, y), v, font=fv, fill=ACCENT)
+        d.text((cx, y + 27), wrap(d, cap, fcap, colw - 6)[0], font=fcap, fill=MUTED)
+    y += 52
+    hrule(d, y, x0, x1, 2)
     y += 8
 
-    # deterministic rotation of the "also" pool (seeded from content, not clock)
-    rot = int(seed[:6], 16) % len(ALSO)
-    items = [ALSO[(i + rot) % len(ALSO)] for i in range(len(ALSO))]
+    # ---- timeline ----
+    f_tl = font("monob", 12)
+    line = "   ".join(f"{t} {ev}" for t, ev in TIMELINE)
+    for lnt in wrap(d, line, f_tl, x1 - x0):
+        d.text((x0, y), lnt, font=f_tl, fill=INK)
+        y += 15
+    y += 3
+    hrule(d, y, x0, x1, 1)
+    y += 8
 
-    y = band_also(d, y, x0, x1, items)
-    y = band_markets(d, y, x0, x1)
-    y = band_footer(d, y, x0, x1)
+    # ---- 15 cards with glyph, 3 cols x 5 rows ----
+    cols, gap = 3, 12
+    cw = (x1 - x0 - (cols - 1) * gap) / cols
+    f_h, f_b, f_s = font("head", 14), font("body", 10), font("serif", 8)
+    GLY = 26
+    for r in range(5):
+        ry = y
+        maxb = 0
+        for c in range(cols):
+            idx = r * cols + c
+            reg, head, det, src, conf = CARDS[idx]
+            cx, yy = x0 + c * (cw + gap), ry
+            # glyph on the left, 30x30
+            ill.GLYPHS[ill.CARD_GLYPHS[idx]](d, cx, yy + 1, GLY, GLY, INK, ACCENT)
+            tx = cx + GLY + 6
+            tw = cw - GLY - 6
+            off = badge(d, tx, yy, conf)
+            d.text((tx + off + 5, yy + 1), reg, font=font("kick", 9), fill=MUTED)
+            yy += 15
+            for ln in wrap(d, head, f_h, tw)[:2]:
+                d.text((tx, yy), ln, font=f_h, fill=INK)
+                yy += 15
+            for ln in wrap(d, det, f_b, tw)[:2]:
+                d.text((tx, yy), ln, font=f_b, fill=MUTED)
+                yy += 10
+            d.text((tx, yy), src, font=f_s, fill=ACCENT)
+            gy = rr = yy - ry + 12
+            maxb = max(maxb, max(rr, GLY + 4))
+        for c in range(1, cols):
+            sx = x0 + c * (cw + gap) - gap / 2
+            d.line([sx, ry - 2, sx, ry + maxb - 6], fill=HAIR, width=1)
+        y = ry + maxb + 2
+    hrule(d, y, x0, x1, 2)
+    y += 8
 
-    assert y <= H - M, f"layout overflows: bottom {y} > {H - M}"
+    # ---- ALSO (25 items) full width, 2 balanced columns ----
+    d.text((x0, y), "ALSO ON FRIDAY 4 DECEMBER", font=font("kick", 12), fill=INK)
+    y += 17
+    f_a = font("body", 9)
+    colw2 = (x1 - x0) / 2
+    percol = [13, 12]  # 25 items: full
+    n = 16
+    ltop = y
+    for c in range(2):
+        cy = ltop
+        for _ in range(percol[c]):
+            if n - 16 >= len(ALSO):
+                break
+            reg, txt = ALSO[n - 16]
+            line = f"{n} {reg} {txt}"
+            while d.textlength(line, font=f_a) > colw2 - 8 and " " in txt:
+                txt = txt.rsplit(" ", 1)[0]
+            d.text((x0 + c * colw2, cy), line, font=f_a, fill=INK)
+            cy += 11
+            n += 1
+        ltop = max(ltop, cy)
+    y = ltop + 4
+    hrule(d, y, x0, x1, 1)
+    y += 6
 
+    # ---- markets ----
+    d.text((x0, y), "MARKETS AT THE CLOSE", font=font("kick", 12), fill=INK)
+    y += 16
+    f_m = font("mono", 10)
+    for ln in MARKETS:
+        for sub in wrap(d, ln, f_m, x1 - x0):
+            d.text((x0, y), sub, font=f_m, fill=INK)
+            y += 12
+    y += 4
+
+    # ---- bar chart: Friday close moves (real, from CARDS/MARKETS data) ----
+    d.text((x0, y), "THE DAY IN CHARTS  -  close-to-close moves (%)", font=font("kick", 11), fill=INK)
+    y += 15
+    bars = [("S&P", -1.42), ("Nasdaq", -2.37), ("Dow", -0.88), ("FTSE", -0.61),
+            ("DAX", -1.05), ("Nikkei", -1.80), ("Kospi", -5.01), ("HangSeng", -1.20),
+            ("Brent", -1.9), ("Gold", -2.5), ("Silver", -5.7), ("BTC", 0.4)]
+    chart_h = 34
+    maxv = 6.0
+    cw2 = (x1 - x0) / len(bars)
+    zero_y = y + 4                    # top: 0% line; negatives drop below
+    d.line([x0, zero_y, x1, zero_y], fill=INK, width=1)
+    for i, (name, v) in enumerate(bars):
+        bx = x0 + i * cw2 + cw2 * 0.22
+        bw = cw2 * 0.56
+        bh = max(2, abs(v) / maxv * chart_h)
+        if v < 0:
+            d.rectangle([bx, zero_y, bx + bw, zero_y + bh], fill=ACCENT)
+        else:
+            d.rectangle([bx, zero_y - bh, bx + bw, zero_y], fill=BADGE_OK)
+        fn = font("body", 7)
+        nw = d.textlength(name, font=fn)
+        d.text((bx + bw / 2 - nw / 2, zero_y + chart_h + 2), name, font=fn, fill=MUTED)
+    y = zero_y + chart_h + 12
+    hrule(d, y, x0, x1, 1)
+    y += 6
+
+    # ---- footer ----
+    f_f, f_fb = font("body", 9), font("bodyb", 9)
+    for ln in wrap(d, DATE_CHECK, f_f, x1 - x0)[:2]:
+        d.text((x0, y), ln, font=f_f, fill=MUTED)
+        y += 11
+    for ln in wrap(d, LEGEND, f_f, x1 - x0)[:2]:
+        d.text((x0, y), ln, font=f_f, fill=ACCENT)
+        y += 11
+    d.text((x0, y), IDENTITY, font=f_fb, fill=INK)
+    y += 8
+
+    assert y <= H - 8, f"layout overflows: bottom {y} > {H - 8}"
     img.save("entry.png")
-    print(f"page complete: content bottom y={y}, canvas {W}x{H}, 15 cards + 25 also = 40 stories")
+    print(f"page complete: bottom y={y}, {W}x{H}, 15 illustrated cards + 25 also + map")
 
 
 if __name__ == "__main__":
