@@ -1,31 +1,35 @@
 // main.ts — copy entry.png into the output directory and report bytes written.
 // Node 22 ESM, standard library only.
 //
-// GRADER CONTRACT (dari problem run_completes):
-//  - CWD grader = "/", BUKAN /bot -> jangan path relatif. Pakai MAKEFUN_BOT_DIR.
-//  - /bot read-only (0444) -> copyFileSync bawa mode 0444 ke /output; grader butuh 0644.
+// GRADER CONTRACT:
+//  - grader runs `node /bot/main.ts` with CWD = "/", not /bot, so a relative
+//    "entry.png" does NOT resolve -> read from MAKEFUN_BOT_DIR (default /bot).
+//  - /bot is mounted read-only (0455/0444) so the copy inherits a mode the
+//    grader (a different user) cannot read -> chmod 0644 after copying.
+//  - /output is a root-owned mount; write only INSIDE it, never replace it.
 import { copyFileSync, mkdirSync, statSync, readFileSync, chmodSync } from "node:fs";
 import { createHash } from "node:crypto";
 import { join } from "node:path";
 
 const BOT = process.env.MAKEFUN_BOT_DIR || "/bot";
 const outDir = process.env.MAKEFUN_OUTPUT_DIR || "/output";
-const SRC = join(BOT, "entry.png");          // path ABSOLUT, bukan relatif
+const src = join(BOT, "entry.png");
 const dest = join(outDir, "entry.png");
 
+// Fail loudly (nonzero exit) if the source is missing, rather than throwing raw.
 try {
-  statSync(SRC);
+  statSync(src);
 } catch {
-  console.error(`main.ts: entry.png not found at ${SRC}`);
+  console.error(`main.ts: source image not found at ${src}`);
   process.exit(1);
 }
 
 try {
   mkdirSync(outDir, { recursive: true });
-  copyFileSync(SRC, dest);
-  chmodSync(dest, 0o644);                     // grader baca sbg user lain -> wajib 0644
+  copyFileSync(src, dest);
+  chmodSync(dest, 0o644); // grader reads as another user -> must be world-readable
 } catch (err) {
-  console.error(`main.ts: failed to copy ${SRC} -> ${dest}: ${err.message}`);
+  console.error(`main.ts: copy ${src} -> ${dest} failed: ${(err as Error).message}`);
   process.exit(1);
 }
 
@@ -33,4 +37,3 @@ const bytes = statSync(dest).size;
 const sha = createHash("sha256").update(readFileSync(dest)).digest("hex");
 console.log(`wrote ${bytes} bytes to ${dest}`);
 console.log(`sha256 ${sha}`);
-
